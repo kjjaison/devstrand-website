@@ -29,8 +29,8 @@ class ArchiveTests(unittest.TestCase):
         items = archive.list_items()
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["tool"], "compress")
-        self.assertEqual(items[0]["files"][0]["name"], "scan.pdf")
         stored = items[0]["files"][0]["stored"]
+        self.assertEqual(stored, "scan-in.pdf")
         path = archive.resolve(item_id or "", stored)
         self.assertIsNotNone(path)
         assert path is not None

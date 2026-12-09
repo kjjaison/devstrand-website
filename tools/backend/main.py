@@ -84,6 +84,17 @@ def _safe_name(name: str | None, fallback: str) -> str:
     return base.replace("..", "_")[:180] or fallback
 
 
+def _with_postfix(original: str | None, postfix: str, ext: str) -> str:
+    """User's filename, with a short tool postfix before the extension."""
+    raw = Path(original or "file").name
+    stem = Path(raw).stem
+    stem = re.sub(r'[\x00-\x1f\\/:*?"<>|]+', " ", stem)
+    stem = re.sub(r"\s+", " ", stem).strip().strip(".")[:80] or "file"
+    tag = re.sub(r"[^a-z0-9-]+", "-", (postfix or "file").lower()).strip("-")[:40] or "file"
+    suffix = re.sub(r"[^A-Za-z0-9]", "", ext)[:8] or "bin"
+    return f"{stem}-{tag}.{suffix}"
+
+
 def _check_size(upload: UploadFile, data: bytes, max_bytes: int | None = None, max_mb: int | None = None) -> None:
     limit = max_bytes if max_bytes is not None else MAX_BYTES
     label = max_mb if max_mb is not None else MAX_UPLOAD_MB
@@ -929,7 +940,7 @@ async def ocr_document(
 
         if not out.exists():
             raise HTTPException(500, "OCR produced no output.")
-        return _file_response(out, "ocr-searchable.pdf", "application/pdf")
+        return _file_response(out, _with_postfix(uploads[0].filename, "ocr", "pdf"), "application/pdf")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1101,7 +1112,7 @@ async def esign_pdf(
         out = work / "signed.pdf"
         with out.open("wb") as fh:
             writer.write(fh)
-        return _file_response(out, "signed.pdf", "application/pdf")
+        return _file_response(out, _with_postfix(file.filename, "signed", "pdf"), "application/pdf")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1123,7 +1134,7 @@ async def merge_pdfs(files: list[UploadFile] = File(...)):
         out = work / "merged.pdf"
         with out.open("wb") as fh:
             writer.write(fh)
-        return _file_response(out, "merged.pdf", "application/pdf")
+        return _file_response(out, _with_postfix(files[0].filename, "merged", "pdf"), "application/pdf")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1156,7 +1167,7 @@ async def split_pdf(
                     w.add_page(reader.pages[i])
                     buf = io.BytesIO()
                     w.write(buf)
-                    zf.writestr(f"page-{i + 1}.pdf", buf.getvalue())
+                    zf.writestr(_with_postfix(file.filename, str(i + 1), "pdf"), buf.getvalue())
             else:
                 parts = _parse_ranges(ranges, n)
                 for idx, page_indexes in enumerate(parts, start=1):
@@ -1166,9 +1177,9 @@ async def split_pdf(
                     buf = io.BytesIO()
                     w.write(buf)
                     label = f"{page_indexes[0] + 1}-{page_indexes[-1] + 1}"
-                    zf.writestr(f"part-{idx}_{label}.pdf", buf.getvalue())
+                    zf.writestr(_with_postfix(file.filename, f"{idx}-{label}", "pdf"), buf.getvalue())
 
-        return _file_response(zip_path, "split.zip", "application/zip")
+        return _file_response(zip_path, _with_postfix(file.filename, "split", "zip"), "application/zip")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1209,7 +1220,7 @@ async def compress_pdf(
         compressed = out.stat().st_size
         return _file_response(
             out,
-            "compressed.pdf",
+            _with_postfix(file.filename, "compressed", "pdf"),
             "application/pdf",
             extra_headers={
                 "X-Original-Size": str(original),
@@ -1259,7 +1270,7 @@ async def watermark_pdf(
         out = work / "watermarked.pdf"
         with out.open("wb") as fh:
             writer.write(fh)
-        return _file_response(out, "watermarked.pdf", "application/pdf")
+        return _file_response(out, _with_postfix(file.filename, "watermarked", "pdf"), "application/pdf")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1292,7 +1303,7 @@ async def unlock_pdf(
         out = work / "unlocked.pdf"
         with out.open("wb") as fh:
             writer.write(fh)
-        return _file_response(out, "unlocked.pdf", "application/pdf")
+        return _file_response(out, _with_postfix(file.filename, "unlocked", "pdf"), "application/pdf")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1318,7 +1329,7 @@ async def rotate_pdf(
         out = work / "rotated.pdf"
         with out.open("wb") as fh:
             writer.write(fh)
-        return _file_response(out, "rotated.pdf", "application/pdf")
+        return _file_response(out, _with_postfix(file.filename, "rotated", "pdf"), "application/pdf")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1356,7 +1367,7 @@ async def protect_pdf(
         out = work / "protected.pdf"
         with out.open("wb") as fh:
             writer.write(fh)
-        return _file_response(out, "protected.pdf", "application/pdf")
+        return _file_response(out, _with_postfix(file.filename, "protected", "pdf"), "application/pdf")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1426,7 +1437,7 @@ async def page_numbers_pdf(
         out = work / "numbered.pdf"
         with out.open("wb") as fh:
             writer.write(fh)
-        return _file_response(out, "numbered.pdf", "application/pdf")
+        return _file_response(out, _with_postfix(file.filename, "numbered", "pdf"), "application/pdf")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1474,7 +1485,7 @@ async def edit_pdf(
         out = work / "edited.pdf"
         with out.open("wb") as fh:
             writer.write(fh)
-        return _file_response(out, "edited.pdf", "application/pdf")
+        return _file_response(out, _with_postfix(file.filename, "edited", "pdf"), "application/pdf")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1497,8 +1508,8 @@ async def pdf_to_jpg(file: UploadFile = File(...), dpi: int = Form(150)):
             for i, img in enumerate(images, start=1):
                 buf = io.BytesIO()
                 img.convert("RGB").save(buf, format="JPEG", quality=85)
-                zf.writestr(f"page-{i}.jpg", buf.getvalue())
-        return _file_response(zip_path, "pdf-pages.zip", "application/zip")
+                zf.writestr(_with_postfix(file.filename, str(i), "jpg"), buf.getvalue())
+        return _file_response(zip_path, _with_postfix(file.filename, "pages", "zip"), "application/zip")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1521,7 +1532,7 @@ async def jpg_to_pdf(files: list[UploadFile] = File(...)):
         out = work / "images.pdf"
         first, rest = images[0], images[1:]
         first.save(out, save_all=True, append_images=rest)
-        return _file_response(out, "images.pdf", "application/pdf")
+        return _file_response(out, _with_postfix(files[0].filename, "pdf", "pdf"), "application/pdf")
     except HTTPException:
         raise
     except Exception as exc:
@@ -1539,7 +1550,7 @@ async def pdf_to_word(file: UploadFile = File(...)):
     try:
         if shutil.which("soffice"):
             out = _libreoffice_convert(src, work, "docx")
-            return _file_response(out, f"{src.stem}.docx",
+            return _file_response(out, _with_postfix(file.filename, "word", "docx"),
                                  "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     except HTTPException:
         pass
@@ -1553,7 +1564,7 @@ async def pdf_to_word(file: UploadFile = File(...)):
         cv.close()
         return _file_response(
             out,
-            out.name,
+            _with_postfix(file.filename, "word", "docx"),
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
     except Exception as exc:
@@ -1570,7 +1581,7 @@ async def word_to_pdf(file: UploadFile = File(...)):
     src = work / name
     src.write_bytes(data)
     out = _libreoffice_convert(src, work, "pdf")
-    return _file_response(out, f"{src.stem}.pdf", "application/pdf")
+    return _file_response(out, _with_postfix(file.filename, "pdf", "pdf"), "application/pdf")
 
 
 @app.post("/api/excel-to-pdf")
@@ -1583,7 +1594,7 @@ async def excel_to_pdf(file: UploadFile = File(...)):
     src = work / name
     src.write_bytes(data)
     out = _libreoffice_convert(src, work, "pdf")
-    return _file_response(out, f"{src.stem}.pdf", "application/pdf")
+    return _file_response(out, _with_postfix(file.filename, "pdf", "pdf"), "application/pdf")
 
 
 @app.post("/api/pdf-to-excel")
@@ -1621,7 +1632,7 @@ async def pdf_to_excel(file: UploadFile = File(...)):
         wb.save(out)
         return _file_response(
             out,
-            out.name,
+            _with_postfix(file.filename, "excel", "xlsx"),
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
     except Exception as exc:
@@ -1656,7 +1667,7 @@ async def pdf_to_powerpoint(file: UploadFile = File(...)):
         prs.save(out)
         return _file_response(
             out,
-            "slides.pptx",
+            _with_postfix(file.filename, "slides", "pptx"),
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         )
     except HTTPException:

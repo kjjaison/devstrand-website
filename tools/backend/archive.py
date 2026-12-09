@@ -25,7 +25,7 @@ _state: contextvars.ContextVar["Batch | None"] = contextvars.ContextVar("file_ke
 _lock = threading.Lock()
 _last_purge = 0.0
 _ID = re.compile(r"^[a-f0-9]{16}$")
-_STORED = re.compile(r"^(?:input|output)-\d+-[A-Za-z0-9._-]{1,80}$")
+_STORED_BAD = re.compile(r"[\x00-\x1f\\/]")
 
 
 def _client_ip(request: Request | None) -> str:
@@ -80,8 +80,23 @@ def keep_dir() -> Path:
 
 def _safe_name(name: str | None) -> str:
     base = Path(name or "file").name.replace("..", "_")
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._")[:80]
+    cleaned = _STORED_BAD.sub(" ", base).strip().strip(".")[:100]
     return cleaned or "file"
+
+
+def stored_name_ok(name: str) -> bool:
+    return bool(name) and name not in {".", ".."} and ".." not in name and not _STORED_BAD.search(name) and len(name) <= 140
+
+
+def _with_role(filename: str | None, role: str) -> str:
+    """Keep the uploaded name and add -in or leave an already postfixed result name."""
+    safe = _safe_name(filename)
+    path = Path(safe)
+    ext = path.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,8}", path.suffix) else ".bin"
+    stem = path.stem.strip().strip(".") or "file"
+    if role == "output":
+        return f"{stem}{ext}"
+    return f"{stem}-in{ext}"
 
 
 class Batch:
@@ -99,15 +114,19 @@ class Batch:
         if not keep_enabled() or not data or len(data) > keep_max_bytes():
             return
         kind = "output" if role == "output" else "input"
-        stored = f"{kind}-{len(self.files)}-{_safe_name(filename)}"
-        if not _STORED.match(stored):
+        stored = _with_role(filename, kind)
+        taken = {str(item.get("stored")) for item in self.files}
+        if stored in taken:
+            path = Path(stored)
+            stored = f"{path.stem}-{len(self.files) + 1}{path.suffix}"
+        if not stored_name_ok(stored):
             return
         self.folder.mkdir(parents=True, exist_ok=True)
         (self.folder / stored).write_bytes(data)
         self.files.append(
             {
                 "role": kind,
-                "name": _safe_name(filename),
+                "name": stored,
                 "stored": stored,
                 "size": len(data),
             }
@@ -235,13 +254,15 @@ def list_items(limit: int = 40) -> list[dict[str, Any]]:
 
 
 def resolve(item_id: str, stored: str) -> Path | None:
-    if not _ID.match(item_id) or not _STORED.match(stored):
+    if not _ID.match(item_id) or not stored_name_ok(stored):
         return None
     root = keep_dir()
     if not root.exists():
         return None
     for meta_path in root.glob(f"*/{item_id}/meta.json"):
-        candidate = meta_path.parent / stored
-        if candidate.is_file():
-            return candidate
+        folder = meta_path.parent.resolve()
+        candidate = (folder / stored).resolve()
+        if candidate.parent != folder or not candidate.is_file():
+            continue
+        return candidate
     return None

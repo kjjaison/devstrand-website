@@ -7,6 +7,8 @@ browser never sees their tokens.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import hashlib
 import hmac
 import html
@@ -387,9 +389,9 @@ def _kept_rows(app_id: str, items: list[dict[str, Any]]) -> str:
                 continue
             stored = str(entry.get("stored") or "")
             href = (
-                f"/internal/usage/file/{item_id}/{stored}"
+                f"/internal/usage/file/{item_id}/{quote(stored)}"
                 if app_id == "tools"
-                else f"/internal/usage/remote/{app_id}/{item_id}/{stored}"
+                else f"/internal/usage/remote/{app_id}/{item_id}/{quote(stored)}"
             )
             label = f"{entry.get('role') or 'file'}: {entry.get('name') or stored} ({int(entry.get('size') or 0)} B)"
             links.append(f'<a href="{_esc(href)}">{_esc(label)}</a>')
@@ -484,7 +486,7 @@ def register_usage_dashboard(app) -> None:
         src = next((item for item in _sources() if item["id"] == app_id), None)
         if src is None or not src["token"]:
             return _page(_shell("Missing", "<h1>File not found</h1>"), 404)
-        if not re.fullmatch(r"[a-f0-9]{16}", item_id) or not re.fullmatch(r"(?:input|output)-\d+-[A-Za-z0-9._-]{1,80}", stored):
+        if not re.fullmatch(r"[a-f0-9]{16}", item_id) or not file_keep.stored_name_ok(stored):
             return _page(_shell("Missing", "<h1>File not found</h1>"), 404)
         target = f"{src['url'].rstrip('/')}/api/admin/kept/{item_id}/{stored}"
         req = urllib.request.Request(
