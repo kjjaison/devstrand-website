@@ -7,7 +7,7 @@ import re
 TOOL_SEO: dict[str, dict[str, str]] = {
     "merge": {
         "title": "Merge PDF — combine PDF files free online",
-        "description": "Merge and combine multiple PDF files into one document. Free, no signup, on DevStrand Tools. Files are kept for a few days, then deleted.",
+        "description": "Merge and combine multiple PDF files into one document. Free, no signup, on DevStrand Tools.",
     },
     "split": {
         "title": "Split PDF — extract pages or ranges free online",

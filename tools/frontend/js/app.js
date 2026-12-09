@@ -1457,10 +1457,10 @@ function updateWorkspaceFileState() {
 function setDocumentSeo(tool) {
   const baseTitle = "Free PDF tools — merge, compress, e-sign, convert | DevStrand Tools";
   const baseDesc =
-    "Free online PDF tools: merge, split, compress, organize, rotate, protect, page numbers, edit, OCR, e-sign, watermark, unlock, JPG↔PDF, and Office conversion. No signup. Files are kept for a few days, then deleted.";
+    "Free online PDF tools: merge, split, compress, organize, rotate, protect, page numbers, edit, OCR, e-sign, watermark, unlock, JPG↔PDF, and Office conversion. No signup.";
   const title = tool ? `${tool.title} — free online | DevStrand Tools` : baseTitle;
   const description = tool
-    ? `${tool.desc} Free on DevStrand Tools. No signup. Files are kept for a few days, then deleted.`
+    ? `${tool.desc} Free on DevStrand Tools. No signup.`
     : baseDesc;
   document.title = title;
   const descEl = document.querySelector('meta[name="description"]');

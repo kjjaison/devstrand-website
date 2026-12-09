@@ -451,8 +451,7 @@ def _send_attachment_email(*, to_email: str, filename: str, data: bytes, tool_na
         "Your file from DevStrand Tools is attached.\n\n"
         f"Tool: {subject_tool}\n"
         f"Filename: {safe_name}\n\n"
-        "This message was sent because you asked to email the result on tools.devstrand.com.\n"
-        "We keep a private copy for a few days to review the service, then delete it.\n\n"
+        "This message was sent because you asked to email the result on tools.devstrand.com.\n\n"
         "— DevStrand (devstrand.com)\n"
     )
     maintype, subtype = "application", "octet-stream"
@@ -791,7 +790,7 @@ def share_page(token: str):
 <p class="eyebrow">Temporary share</p>
 <h1>{name}</h1>
 <p class="lead">{size_label} · expires in {ttl}</p>
-<p class="privacy-note">This download link expires on its own. We also keep a private copy for a few days for service review, then delete it.</p>
+<p class="privacy-note">This download link expires on its own.</p>
 <p class="share-actions"><a class="btn" href="/api/share/{token}/download">Download file</a>
 <a class="btn btn-secondary" href="/">All tools</a></p>
 </main></body></html>"""
