@@ -508,10 +508,33 @@ function queueFileMeta() {
     .map((item) => ({ name: item.file.name || "file", size: Number(item.file.size) || 0 }));
 }
 
+// fetch() requires header values to be ISO-8859-1. File names often are not
+// (CJK, emoji, en dashes), which throws before the request is sent.
+function headerValue(value) {
+  const text = String(value ?? "");
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code > 255 || code === 0 || code === 10 || code === 13) {
+      try {
+        return encodeURIComponent(text);
+      } catch (_) {
+        return encodeURIComponent(
+          Array.from(text, (ch) => (ch.charCodeAt(0) <= 255 ? ch : "_")).join("")
+        );
+      }
+    }
+  }
+  return text;
+}
+
+function filesHeader(files) {
+  return headerValue(JSON.stringify(files));
+}
+
 function usageHeaders(toolId) {
   return {
-    "X-DevStrand-Tool": toolId || active?.id || "unknown",
-    "X-DevStrand-Files": JSON.stringify(queueFileMeta()),
+    "X-DevStrand-Tool": headerValue(toolId || active?.id || "unknown"),
+    "X-DevStrand-Files": filesHeader(queueFileMeta()),
   };
 }
 
@@ -649,7 +672,7 @@ async function createShareLink() {
       body: fd,
       headers: {
         ...usageHeaders(lastResultToolId || active?.id),
-        "X-DevStrand-Files": JSON.stringify([
+        "X-DevStrand-Files": filesHeader([
           { name: lastResult.name, size: lastResult.blob.size },
         ]),
       },

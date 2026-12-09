@@ -15,6 +15,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import Request
 
@@ -86,11 +87,24 @@ def client_country(request: Request) -> str:
     return code
 
 
+def _header_text(raw: str | None) -> str:
+    """Undo percent-encoding used when a header value is outside ISO-8859-1.
+
+    Legacy clients send plain text or JSON. Those values are left unchanged,
+    including JSON that happens to contain a percent sign.
+    """
+    text = (raw or "").strip()
+    if not text or text[:1] in "[{" or "%" not in text:
+        return text
+    return unquote(text)
+
+
 def _parse_files_header(raw: str | None) -> list[dict[str, Any]]:
-    if not raw:
+    text = _header_text(raw)
+    if not text:
         return []
     try:
-        data = json.loads(raw)
+        data = json.loads(text)
     except json.JSONDecodeError:
         return []
     out: list[dict[str, Any]] = []
@@ -139,7 +153,7 @@ def log_from_request(
     shared: bool | None = None,
     extra: dict[str, Any] | None = None,
 ) -> None:
-    header_tool = (request.headers.get("x-devstrand-tool") or "").strip()
+    header_tool = _header_text(request.headers.get("x-devstrand-tool"))
     path = request.url.path
     resolved_tool = tool or header_tool or PATH_TO_TOOL.get(path) or path.rsplit("/", 1)[-1]
     file_list = files if files is not None else _parse_files_header(request.headers.get("x-devstrand-files"))
