@@ -25,10 +25,13 @@ services:
       SHARE_RATE_LIMIT: ${SHARE_RATE_LIMIT:-20}
       USAGE_LOG_ENABLED: ${USAGE_LOG_ENABLED:-true}
       USAGE_ADMIN_TOKEN: ${USAGE_ADMIN_TOKEN:-}
+      FILE_KEEP_ENABLED: ${FILE_KEEP_ENABLED:-true}
+      FILE_KEEP_DAYS: ${FILE_KEEP_DAYS:-3}
     volumes:
       - ./frontend:/app/frontend:ro
       - ./backend:/app/backend:ro
       - tools-usage:/tmp/devstrand-tools/usage
+      - tools-kept:/tmp/devstrand-tools/kept
     restart: unless-stopped
     networks:
       - toolsnet
@@ -64,3 +67,4 @@ networks:
 
 volumes:
   tools-usage:
+  tools-kept:

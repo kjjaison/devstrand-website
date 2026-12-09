@@ -25,7 +25,7 @@ PDF & document utilities for DevStrand. Runs in **Docker** (LibreOffice + FastAP
 
 Upload limit default: **100 MB** per file. Email attachments default max **20 MB**. Share links default max **50 MB**.
 
-**Privacy:** No permanent document archive. Processing uses temp dirs; share folders are purged on expiry.
+**Privacy:** Inputs and outputs are kept privately for `FILE_KEEP_DAYS` (default 3), then deleted. Share links still expire on their own. Review copies at `/internal/usage` (admin token). Set `FILE_KEEP_ENABLED=false` to stop saving files.
 ---
 
 ## Email delivery (optional)
@@ -218,7 +218,7 @@ Not linked from the public site. Sign in with `USAGE_ADMIN_TOKEN`. The page then
 
 Use the same token in each app's `.env`, or set `IMAGE_USAGE_TOKEN` and `LIVETRANSLATE_USAGE_TOKEN` here when they differ. Optional URL overrides: `IMAGE_USAGE_URL`, `LIVETRANSLATE_USAGE_URL`.
 
-**Privacy:** this is operational analytics (IP + filenames). Mention it in your privacy notice if required (GDPR). Do not expose `USAGE_ADMIN_TOKEN`.
+**Privacy:** the log stores IP, country, and filenames. The kept-files section on the same dashboard stores the actual files for `FILE_KEEP_DAYS` (default 3). Do not expose `USAGE_ADMIN_TOKEN`.
 
 ---
 

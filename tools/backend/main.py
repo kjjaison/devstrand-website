@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 from pypdf import PdfReader, PdfWriter
 
+from . import archive as file_keep
 from . import usage as usage_log
 from .seo import TOOL_SEO, build_sitemap, inject_tool_seo
 from .usage_dashboard import register_usage_dashboard
@@ -60,6 +61,8 @@ SHARE_MAX_MB = int(os.environ.get("SHARE_MAX_MB", "50"))
 SHARE_MAX_BYTES = SHARE_MAX_MB * 1024 * 1024
 SHARE_RATE_LIMIT = int(os.environ.get("SHARE_RATE_LIMIT", "20"))
 _share_hits: dict[str, deque[float]] = defaultdict(deque)
+KEEP_RATE_LIMIT = int(os.environ.get("FILE_KEEP_RATE_LIMIT", "40"))
+_keep_hits: dict[str, deque[float]] = defaultdict(deque)
 
 app = FastAPI(title="DevStrand Tools", version="1.0.0")
 app.add_middleware(
@@ -93,6 +96,7 @@ async def _read_upload(upload: UploadFile, max_bytes: int | None = None, max_mb:
     _check_size(upload, data, max_bytes=max_bytes, max_mb=max_mb)
     if not data:
         raise HTTPException(400, "Empty file.")
+    file_keep.remember("input", upload.filename, data)
     return data
 
 
@@ -154,6 +158,7 @@ def _file_response(
     media: str,
     extra_headers: dict[str, str] | None = None,
 ) -> FileResponse:
+    file_keep.remember_path("output", download_name, path)
     return FileResponse(
         path,
         media_type=media,
@@ -284,8 +289,12 @@ def _client_ip(request: Request) -> str:
 async def usage_middleware(request: Request, call_next):
     path = request.url.path
     track = path in usage_log.PATH_TO_TOOL or path.startswith("/api/share/")
+    token = file_keep.begin(usage_log.PATH_TO_TOOL[path], request) if path in usage_log.PATH_TO_TOOL else None
     started = time.perf_counter()
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    finally:
+        file_keep.end(token)
     if not track:
         return response
     duration_ms = int((time.perf_counter() - started) * 1000)
@@ -332,6 +341,16 @@ def _check_email_rate(ip: str) -> None:
         hits.popleft()
     if len(hits) >= EMAIL_RATE_LIMIT:
         raise HTTPException(429, f"Too many emails from this address. Try again later (max {EMAIL_RATE_LIMIT}/hour).")
+    hits.append(now)
+
+
+def _check_keep_rate(ip: str) -> None:
+    now = time.time()
+    hits = _keep_hits[ip]
+    while hits and now - hits[0] > 3600:
+        hits.popleft()
+    if len(hits) >= KEEP_RATE_LIMIT:
+        raise HTTPException(429, "Too many files to keep right now.")
     hits.append(now)
 
 
@@ -394,6 +413,7 @@ def _share_meta(token: str) -> dict | None:
 
 
 _purge_expired_shares()
+file_keep.purge_if_due()
 
 
 def _send_attachment_email(*, to_email: str, filename: str, data: bytes, tool_name: str | None = None) -> None:
@@ -421,7 +441,7 @@ def _send_attachment_email(*, to_email: str, filename: str, data: bytes, tool_na
         f"Tool: {subject_tool}\n"
         f"Filename: {safe_name}\n\n"
         "This message was sent because you asked to email the result on tools.devstrand.com.\n"
-        "We do not keep a copy of your file after sending.\n\n"
+        "We keep a private copy for a few days to review the service, then delete it.\n\n"
         "— DevStrand (devstrand.com)\n"
     )
     maintype, subtype = "application", "octet-stream"
@@ -475,6 +495,8 @@ def health():
         "ocr_available": shutil.which("tesseract") is not None,
         "usage_log_enabled": usage_log.usage_enabled(),
         "usage_admin_configured": bool(usage_log.admin_token()),
+        "file_keep_enabled": file_keep.keep_enabled(),
+        "file_keep_days": file_keep.keep_days(),
     }
 
 
@@ -504,6 +526,64 @@ def admin_usage_events(
         "count": min(limit, 1000),
         "events": usage_log.iter_events(limit=max(1, min(limit, 1000))),
     }
+
+
+@app.get("/api/admin/kept")
+def admin_kept_files(
+    x_usage_token: str | None = Header(default=None, alias="X-Usage-Token"),
+    token: str | None = None,
+    limit: int = 40,
+):
+    """Private copies of files used by the PDF tools. Requires USAGE_ADMIN_TOKEN."""
+    _require_usage_admin(x_usage_token, token)
+    return {
+        "ok": True,
+        "app": "pdf",
+        "enabled": file_keep.keep_enabled(),
+        "keep_days": file_keep.keep_days(),
+        "items": file_keep.list_items(limit),
+    }
+
+
+@app.get("/api/admin/kept/{item_id}/{stored}")
+def admin_kept_download(
+    item_id: str,
+    stored: str,
+    x_usage_token: str | None = Header(default=None, alias="X-Usage-Token"),
+    token: str | None = None,
+):
+    _require_usage_admin(x_usage_token, token)
+    path = file_keep.resolve(item_id, stored)
+    if path is None:
+        raise HTTPException(404, "File not found.")
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=stored,
+        headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow, noarchive"},
+    )
+
+
+@app.post("/api/keep")
+async def keep_client_file(
+    request: Request,
+    file: UploadFile = File(...),
+    tool: str = Form("unknown"),
+    role: str = Form("input"),
+):
+    """Browser-only tools (Organize, Edit) upload a private analysis copy here."""
+    _check_keep_rate(_client_ip(request))
+    data = await file.read()
+    if not data or len(data) > file_keep.keep_max_bytes():
+        return {"ok": True, "stored": False}
+    item_id = file_keep.store_one(
+        tool,
+        "output" if role == "output" else "input",
+        file.filename,
+        data,
+        request,
+    )
+    return {"ok": True, "stored": bool(item_id)}
 
 
 register_usage_dashboard(app)
@@ -548,9 +628,10 @@ async def email_result(
     to_email: str = Form(...),
     tool_name: str = Form(""),
 ):
-    """Email a processed result file to the user. Not stored after send."""
+    """Email a processed result file to the user."""
     _check_email_rate(_client_ip(request))
     data = await file.read()
+    file_keep.remember("input", file.filename, data)
     if not data:
         raise HTTPException(400, "Empty file.")
     filename = file.filename or "result.bin"
@@ -590,6 +671,7 @@ async def create_share(
             f"expires_minutes must be one of: {', '.join(str(m) for m in sorted(SHARE_ALLOWED_MINUTES))}",
         )
     data = await file.read()
+    file_keep.remember("input", file.filename, data)
     if not data:
         raise HTTPException(400, "Empty file.")
     if len(data) > SHARE_MAX_BYTES:
@@ -698,7 +780,7 @@ def share_page(token: str):
 <p class="eyebrow">Temporary share</p>
 <h1>{name}</h1>
 <p class="lead">{size_label} · expires in {ttl}</p>
-<p class="privacy-note">This file is stored only until the link expires, then deleted. DevStrand does not keep permanent copies.</p>
+<p class="privacy-note">This download link expires on its own. We also keep a private copy for a few days for service review, then delete it.</p>
 <p class="share-actions"><a class="btn" href="/api/share/{token}/download">Download file</a>
 <a class="btn btn-secondary" href="/">All tools</a></p>
 </main></body></html>"""
@@ -876,6 +958,7 @@ async def esign_pdf(
 
     data = await _read_upload(file)
     sig_bytes = await signature.read()
+    file_keep.remember("input", signature.filename or "signature.png", sig_bytes)
     if not sig_bytes:
         raise HTTPException(400, "Signature image is required.")
     if len(sig_bytes) > 5 * 1024 * 1024:

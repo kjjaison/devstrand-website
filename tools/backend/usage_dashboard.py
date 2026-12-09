@@ -12,6 +12,7 @@ import hmac
 import html
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -20,8 +21,9 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from fastapi import Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
+from . import archive as file_keep
 from . import usage as usage_log
 
 COOKIE = "ds_usage"
@@ -191,6 +193,25 @@ def _fetch_remote(url: str, token: str) -> dict[str, Any]:
     return data
 
 
+def _fetch_remote_kept(url: str, token: str) -> list[dict[str, Any]]:
+    if not token:
+        return []
+    target = url.rstrip("/") + "/api/admin/kept?limit=40"
+    req = urllib.request.Request(
+        target,
+        headers={"X-Usage-Token": token, "Accept": "application/json", "User-Agent": "devstrand-usage-dashboard"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as res:
+            data = json.loads(res.read().decode("utf-8"))
+    except Exception:
+        return []
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
 def _local_summary() -> dict[str, Any]:
     events = usage_log.iter_events()
     summary = usage_log.summarize(events)
@@ -204,13 +225,20 @@ def _load() -> list[dict[str, Any]]:
         "id": "tools",
         "label": "PDF tools",
         "summary": _local_summary(),
+        "kept": file_keep.list_items(40),
     }
     remotes = _sources()
+
+    def _bundle(src: dict[str, str]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        summary = _fetch_remote(src["url"], src["token"])
+        kept = _fetch_remote_kept(src["url"], src["token"]) if summary.get("ok") else []
+        return summary, kept
+
     with ThreadPoolExecutor(max_workers=max(1, len(remotes))) as pool:
-        fetched = list(pool.map(lambda src: _fetch_remote(src["url"], src["token"]), remotes))
+        fetched = list(pool.map(_bundle, remotes))
     panels = [local]
-    for src, summary in zip(remotes, fetched):
-        panels.append({"id": src["id"], "label": src["label"], "summary": summary})
+    for src, (summary, kept) in zip(remotes, fetched):
+        panels.append({"id": src["id"], "label": src["label"], "summary": summary, "kept": kept})
     return panels
 
 
@@ -343,8 +371,59 @@ def _dashboard_html(panels: list[dict[str, Any]]) -> str:
         <thead><tr><th>Time (UTC)</th><th>App</th><th>Tool</th><th>Event</th><th>Country</th><th>Status</th><th>ms</th><th></th></tr></thead>
         <tbody>{table_rows or '<tr><td colspan="8">No events yet.</td></tr>'}</tbody>
       </table>
-    </section>"""
+    </section>
+    {_kept_section(panels)}"""
     return _shell("Usage", inner)
+
+
+def _kept_rows(app_id: str, items: list[dict[str, Any]]) -> str:
+    rows = []
+    for item in items[:40]:
+        files = item.get("files") if isinstance(item.get("files"), list) else []
+        links = []
+        item_id = str(item.get("id") or "")
+        for entry in files[:8]:
+            if not isinstance(entry, dict):
+                continue
+            stored = str(entry.get("stored") or "")
+            href = (
+                f"/internal/usage/file/{item_id}/{stored}"
+                if app_id == "tools"
+                else f"/internal/usage/remote/{app_id}/{item_id}/{stored}"
+            )
+            label = f"{entry.get('role') or 'file'}: {entry.get('name') or stored} ({int(entry.get('size') or 0)} B)"
+            links.append(f'<a href="{_esc(href)}">{_esc(label)}</a>')
+        when = _esc(str(item.get("ts") or "").replace("T", " ")[:19])
+        rows.append(
+            "<tr>"
+            f"<td>{when}</td>"
+            f"<td>{_esc(item.get('tool'))}</td>"
+            f"<td>{_esc(item.get('country'))}</td>"
+            f"<td>{'<br>'.join(links) or '—'}</td>"
+            "</tr>"
+        )
+    return "".join(rows)
+
+
+def _kept_section(panels: list[dict[str, Any]]) -> str:
+    blocks = []
+    for panel in panels:
+        items = panel.get("kept") if isinstance(panel.get("kept"), list) else []
+        if panel["id"] == "livetranslate" and not items:
+            continue
+        body = _kept_rows(str(panel["id"]), items) or '<tr><td colspan="4">No files kept yet.</td></tr>'
+        blocks.append(
+            f"<h2>{_esc(panel['label'])}</h2>"
+            "<table><thead><tr><th>Time (UTC)</th><th>Tool</th><th>Country</th><th>Files</th></tr></thead>"
+            f"<tbody>{body}</tbody></table>"
+        )
+    days = file_keep.keep_days()
+    return (
+        f"<section class=\"panel section scroll\"><h2>Kept files</h2>"
+        f"<p>Private copies from PDF and image tools. Deleted after {days} days. Not on the public site.</p>"
+        + "".join(blocks)
+        + "</section>"
+    )
 
 
 def _event_rows_multi(items: list[tuple[str, dict[str, Any]]]) -> str:
@@ -383,6 +462,44 @@ def register_usage_dashboard(app) -> None:
             path=COOKIE_PATH,
         )
         return response
+
+    @app.get("/internal/usage/file/{item_id}/{stored}")
+    def usage_kept_file(request: Request, item_id: str, stored: str):
+        if not _authed(request):
+            return _page(_login_html(), 401)
+        path = file_keep.resolve(item_id, stored)
+        if path is None:
+            return _page(_shell("Missing", "<h1>File not found</h1><p>It may already have been deleted.</p>"), 404)
+        return FileResponse(
+            path,
+            media_type="application/octet-stream",
+            filename=stored,
+            headers=_HEADERS,
+        )
+
+    @app.get("/internal/usage/remote/{app_id}/{item_id}/{stored}")
+    def usage_remote_kept_file(request: Request, app_id: str, item_id: str, stored: str):
+        if not _authed(request):
+            return _page(_login_html(), 401)
+        src = next((item for item in _sources() if item["id"] == app_id), None)
+        if src is None or not src["token"]:
+            return _page(_shell("Missing", "<h1>File not found</h1>"), 404)
+        if not re.fullmatch(r"[a-f0-9]{16}", item_id) or not re.fullmatch(r"(?:input|output)-\d+-[A-Za-z0-9._-]{1,80}", stored):
+            return _page(_shell("Missing", "<h1>File not found</h1>"), 404)
+        target = f"{src['url'].rstrip('/')}/api/admin/kept/{item_id}/{stored}"
+        req = urllib.request.Request(
+            target,
+            headers={"X-Usage-Token": src["token"], "User-Agent": "devstrand-usage-dashboard"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as res:
+                data = res.read()
+                media = res.headers.get("Content-Type") or "application/octet-stream"
+        except Exception:
+            return _page(_shell("Missing", "<h1>File not found</h1><p>It may already have been deleted.</p>"), 404)
+        headers = dict(_HEADERS)
+        headers["Content-Disposition"] = f'attachment; filename="{stored}"'
+        return Response(content=data, media_type=media, headers=headers)
 
     @app.post("/internal/usage/logout")
     def usage_logout():

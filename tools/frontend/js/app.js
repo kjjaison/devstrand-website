@@ -40,7 +40,7 @@ const TOOLS = [
   {
     id: "organize",
     title: "Organize PDF",
-    desc: "Reorder or remove pages, then download — stays in your browser.",
+    desc: "Reorder or remove pages, then download.",
     keywords: "organize reorder delete remove pages rearrange sort",
     category: "organize",
     icon: "☰",
@@ -536,6 +536,19 @@ function usageHeaders(toolId) {
     "X-DevStrand-Tool": headerValue(toolId || active?.id || "unknown"),
     "X-DevStrand-Files": filesHeader(queueFileMeta()),
   };
+}
+
+function keepClientFile(file, tool, role) {
+  if (!file || !file.size) return;
+  try {
+    const body = new FormData();
+    body.append("tool", tool || active?.id || "unknown");
+    body.append("role", role === "output" ? "output" : "input");
+    body.append("file", file, file.name || "file.bin");
+    fetch("/api/keep", { method: "POST", body }).catch(() => {});
+  } catch (_) {
+    /* analysis copies must never block the tool */
+  }
 }
 
 async function reportClientUsage({ event = "tool_run", tool, files, shared = false } = {}) {
@@ -1399,6 +1412,9 @@ if (toolSearch) {
 }
 
 document.querySelectorAll("[data-open-tool]").forEach((el) => {
+  // Body carries data-open-tool so a direct /merge URL opens that tool.
+  // It must not also catch every click, or Run reloads the tool and drops the file.
+  if (el === document.body || el === document.documentElement) return;
   el.addEventListener("click", (e) => {
     e.preventDefault();
     const tool = TOOLS.find((t) => t.id === el.getAttribute("data-open-tool"));
@@ -1441,10 +1457,10 @@ function updateWorkspaceFileState() {
 function setDocumentSeo(tool) {
   const baseTitle = "Free PDF tools — merge, compress, e-sign, convert | DevStrand Tools";
   const baseDesc =
-    "Free online PDF tools: merge, split, compress, organize, rotate, protect, page numbers, edit, OCR, e-sign, watermark, unlock, JPG↔PDF, and Office conversion. No signup. No permanent storage.";
+    "Free online PDF tools: merge, split, compress, organize, rotate, protect, page numbers, edit, OCR, e-sign, watermark, unlock, JPG↔PDF, and Office conversion. No signup. Files are kept for a few days, then deleted.";
   const title = tool ? `${tool.title} — free online | DevStrand Tools` : baseTitle;
   const description = tool
-    ? `${tool.desc} Free on DevStrand Tools. No signup. Ephemeral processing.`
+    ? `${tool.desc} Free on DevStrand Tools. No signup. Files are kept for a few days, then deleted.`
     : baseDesc;
   document.title = title;
   const descEl = document.querySelector('meta[name="description"]');
@@ -2181,6 +2197,14 @@ form.addEventListener("submit", async (e) => {
       if (!editor || !editor.pdfBytes) throw new Error("Load a PDF in the editor first.");
       const base = (queue[0]?.file?.name || "document").replace(/\.pdf$/i, "");
       const edited = await editor.exportPdfFile(`${base}-edited.pdf`);
+      if (editor.pdfBytes) {
+        keepClientFile(
+          new File([editor.pdfBytes], queue[0]?.file?.name || "document.pdf", { type: "application/pdf" }),
+          "edit",
+          "input"
+        );
+      }
+      keepClientFile(edited, "edit", "output");
       downloadBlob(edited, edited.name);
       showDeliveryPanel(edited, edited.name);
       await reportClientUsage({
@@ -2199,7 +2223,7 @@ form.addEventListener("submit", async (e) => {
       return;
     }
 
-    // Organize PDF — reorder/remove pages in the browser, no upload of the result
+    // Organize PDF — reorder/remove pages in the browser, then keep a private copy
     if (active.clientOrganize) {
       if (!queue.length) throw new Error("Add at least one page.");
       const ordered = await buildOrderedPdfFile();
@@ -2207,6 +2231,14 @@ form.addEventListener("submit", async (e) => {
       const base = (queue[0]?.file?.name || "document").replace(/\.pdf$/i, "");
       const name = `${base}-organized.pdf`;
       const file = new File([await ordered.arrayBuffer()], name, { type: "application/pdf" });
+      if (sourcePdfBytes) {
+        keepClientFile(
+          new File([sourcePdfBytes], queue[0]?.file?.name || "document.pdf", { type: "application/pdf" }),
+          "organize",
+          "input"
+        );
+      }
+      keepClientFile(file, "organize", "output");
       downloadBlob(file, name);
       showDeliveryPanel(file, name);
       await reportClientUsage({
@@ -2214,7 +2246,7 @@ form.addEventListener("submit", async (e) => {
         tool: "organize",
         files: [{ name, size: file.size }],
       });
-      setStatus("Done — organized PDF download started. Page reorder stayed in your browser.", false);
+      setStatus("Done — organized PDF download started.", false);
       return;
     }
 
