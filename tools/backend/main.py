@@ -64,7 +64,13 @@ _share_hits: dict[str, deque[float]] = defaultdict(deque)
 KEEP_RATE_LIMIT = int(os.environ.get("FILE_KEEP_RATE_LIMIT", "40"))
 _keep_hits: dict[str, deque[float]] = defaultdict(deque)
 
-app = FastAPI(title="DevStrand Tools", version="1.0.0")
+app = FastAPI(
+    title="DevStrand Tools",
+    version="1.0.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
