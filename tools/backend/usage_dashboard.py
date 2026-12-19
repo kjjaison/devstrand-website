@@ -136,6 +136,12 @@ def _shell(title: str, inner: str) -> str:
     details {{ margin-top:.2rem; }}
     summary {{ cursor:pointer; color:#9ec5ff; }}
     .section {{ margin-top:1.25rem; }}
+    .pager {{ display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; margin-top:.9rem; }}
+    .pager a, .pager span {{ display:inline-block; min-width:2rem; text-align:center; padding:.28rem .55rem;
+      border:1px solid var(--line); border-radius:8px; text-decoration:none; color:var(--ink); }}
+    .pager .current {{ background:#3d7eff; border-color:#3d7eff; color:#fff; font-weight:650; }}
+    .pager .muted {{ color:var(--muted); border-color:transparent; }}
+    .table-meta {{ margin:.15rem 0 .7rem; }}
   </style>
 </head>
 <body><main>{inner}</main></body>
@@ -171,7 +177,7 @@ def _mark_fail(ip: str) -> None:
 def _fetch_remote(url: str, token: str) -> dict[str, Any]:
     if not token:
         return {"ok": False, "error": "No usage token configured for this app."}
-    target = url.rstrip("/") + "/api/admin/usage?limit=80"
+    target = url.rstrip("/") + "/api/admin/usage?limit=500"
     req = urllib.request.Request(
         target,
         headers={"X-Usage-Token": token, "Accept": "application/json", "User-Agent": "devstrand-usage-dashboard"},
@@ -195,6 +201,25 @@ def _fetch_remote(url: str, token: str) -> dict[str, Any]:
     return data
 
 
+def _fetch_remote_events(url: str, token: str) -> list[dict[str, Any]]:
+    if not token:
+        return []
+    target = url.rstrip("/") + "/api/admin/usage/events?limit=1000"
+    req = urllib.request.Request(
+        target,
+        headers={"X-Usage-Token": token, "Accept": "application/json", "User-Agent": "devstrand-usage-dashboard"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as res:
+            data = json.loads(res.read().decode("utf-8"))
+    except Exception:
+        return []
+    events = data.get("events") if isinstance(data, dict) else None
+    if not isinstance(events, list):
+        return []
+    return [event for event in events if isinstance(event, dict)]
+
+
 def _fetch_remote_kept(url: str, token: str) -> list[dict[str, Any]]:
     if not token:
         return []
@@ -214,33 +239,48 @@ def _fetch_remote_kept(url: str, token: str) -> list[dict[str, Any]]:
     return [item for item in items if isinstance(item, dict)]
 
 
-def _local_summary() -> dict[str, Any]:
+def _local_summary() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     events = usage_log.iter_events()
     summary = usage_log.summarize(events)
-    summary["recent"] = events[-80:]
     summary["ok"] = True
-    return summary
+    return summary, events
 
 
 def _load() -> list[dict[str, Any]]:
+    summary, events = _local_summary()
     local = {
         "id": "tools",
         "label": "PDF tools",
-        "summary": _local_summary(),
+        "summary": summary,
+        "events": events,
         "kept": file_keep.list_items(40),
     }
     remotes = _sources()
 
-    def _bundle(src: dict[str, str]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def _bundle(src: dict[str, str]) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
         summary = _fetch_remote(src["url"], src["token"])
-        kept = _fetch_remote_kept(src["url"], src["token"]) if summary.get("ok") else []
-        return summary, kept
+        if not summary.get("ok"):
+            return summary, [], []
+        events = _fetch_remote_events(src["url"], src["token"])
+        if not events:
+            recent = summary.get("recent") if isinstance(summary.get("recent"), list) else []
+            events = [event for event in recent if isinstance(event, dict)]
+        kept = _fetch_remote_kept(src["url"], src["token"])
+        return summary, events, kept
 
     with ThreadPoolExecutor(max_workers=max(1, len(remotes))) as pool:
         fetched = list(pool.map(_bundle, remotes))
     panels = [local]
-    for src, (summary, kept) in zip(remotes, fetched):
-        panels.append({"id": src["id"], "label": src["label"], "summary": summary, "kept": kept})
+    for src, (summary, events, kept) in zip(remotes, fetched):
+        panels.append(
+            {
+                "id": src["id"],
+                "label": src["label"],
+                "summary": summary,
+                "events": events,
+                "kept": kept,
+            }
+        )
     return panels
 
 
@@ -327,7 +367,53 @@ def _event_rows(app_label: str, events: list[dict[str, Any]]) -> str:
     return "".join(rows)
 
 
-def _dashboard_html(panels: list[dict[str, Any]]) -> str:
+PAGE_SIZE = 50
+
+
+def _page_number(raw: str | None, default: int = 1) -> int:
+    try:
+        value = int(raw or default)
+    except (TypeError, ValueError):
+        value = default
+    return max(1, value)
+
+
+def _page_href(page: int) -> str:
+    return "/internal/usage" if page <= 1 else f"/internal/usage?page={page}"
+
+
+def _pager_html(page: int, pages: int, start: int, end: int, total: int) -> str:
+    if total <= 0:
+        return ""
+    window = 2
+    first = max(1, page - window)
+    last = min(pages, page + window)
+    bits = [f'<span class="muted">Showing {start + 1}–{end} of {total}</span>']
+    if page > 1:
+        bits.append(f'<a href="{_page_href(page - 1)}">Previous</a>')
+    else:
+        bits.append('<span class="muted">Previous</span>')
+    if first > 1:
+        bits.append(f'<a href="{_page_href(1)}">1</a>')
+        if first > 2:
+            bits.append('<span class="muted">…</span>')
+    for num in range(first, last + 1):
+        if num == page:
+            bits.append(f'<span class="current">{num}</span>')
+        else:
+            bits.append(f'<a href="{_page_href(num)}">{num}</a>')
+    if last < pages:
+        if last < pages - 1:
+            bits.append('<span class="muted">…</span>')
+        bits.append(f'<a href="{_page_href(pages)}">{pages}</a>')
+    if page < pages:
+        bits.append(f'<a href="{_page_href(page + 1)}">Next</a>')
+    else:
+        bits.append('<span class="muted">Next</span>')
+    return '<nav class="pager" aria-label="Usage events">' + "".join(bits) + "</nav>"
+
+
+def _dashboard_html(panels: list[dict[str, Any]], page: int = 1, per_page: int = PAGE_SIZE) -> str:
     cards = []
     latest: list[tuple[str, dict[str, Any]]] = []
     merged_days: dict[str, int] = defaultdict(int)
@@ -335,7 +421,8 @@ def _dashboard_html(panels: list[dict[str, Any]]) -> str:
         summary = panel["summary"] if isinstance(panel.get("summary"), dict) else {}
         ok = bool(summary.get("ok"))
         if ok:
-            for event in summary.get("recent") or []:
+            events = panel.get("events") if isinstance(panel.get("events"), list) else summary.get("recent") or []
+            for event in events:
                 if isinstance(event, dict):
                     latest.append((str(panel["label"]), event))
             for day, count in (summary.get("by_day") or {}).items():
@@ -351,7 +438,13 @@ def _dashboard_html(panels: list[dict[str, Any]]) -> str:
         cards.append(f'<section class="card"><h2>{_esc(panel["label"])}</h2>{body}</section>')
 
     latest.sort(key=lambda item: str(item[1].get("ts") or ""), reverse=True)
-    table_rows = _event_rows_multi(latest[:40])
+    total = len(latest)
+    pages = max(1, (total + per_page - 1) // per_page) if total else 1
+    page = min(max(1, page), pages)
+    start = (page - 1) * per_page
+    end = min(start + per_page, total)
+    table_rows = _event_rows_multi(latest[start:end])
+    pager = _pager_html(page, pages, start, end, total)
     inner = f"""
     <header>
       <div>
@@ -369,10 +462,12 @@ def _dashboard_html(panels: list[dict[str, Any]]) -> str:
     </section>
     <section class="panel section scroll">
       <h2>Latest</h2>
+      <p class="table-meta">{total} events across PDF tools, image editor, and LiveTranslate.</p>
       <table>
         <thead><tr><th>Time (UTC)</th><th>App</th><th>Tool</th><th>Event</th><th>Country</th><th>Status</th><th>ms</th><th></th></tr></thead>
         <tbody>{table_rows or '<tr><td colspan="8">No events yet.</td></tr>'}</tbody>
       </table>
+      {pager}
     </section>
     {_kept_section(panels)}"""
     return _shell("Usage", inner)
@@ -439,7 +534,8 @@ def register_usage_dashboard(app) -> None:
             return _page(_login_html("Set USAGE_ADMIN_TOKEN on the tools server, then recreate the container."), 503)
         if not _authed(request):
             return _page(_login_html())
-        return _page(_dashboard_html(_load()))
+        page = _page_number(request.query_params.get("page"))
+        return _page(_dashboard_html(_load(), page=page))
 
     @app.post("/internal/usage/login")
     def usage_login(request: Request, token: str = Form("")):
