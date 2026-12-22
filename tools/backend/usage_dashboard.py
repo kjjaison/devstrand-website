@@ -7,7 +7,7 @@ browser never sees their tokens.
 
 from __future__ import annotations
 
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import hashlib
 import hmac
@@ -142,6 +142,14 @@ def _shell(title: str, inner: str) -> str:
     .pager .current {{ background:#3d7eff; border-color:#3d7eff; color:#fff; font-weight:650; }}
     .pager .muted {{ color:var(--muted); border-color:transparent; }}
     .table-meta {{ margin:.15rem 0 .7rem; }}
+    .count-scroll {{ max-height:16rem; }}
+    .filters {{ display:flex; flex-wrap:wrap; gap:.7rem 1rem; align-items:center; margin:.2rem 0 .9rem; }}
+    .filters fieldset {{ border:1px solid var(--line); border-radius:12px; padding:.55rem .8rem .7rem; margin:0; }}
+    .filters legend {{ color:var(--muted); padding:0 .3rem; }}
+    .filters label {{ display:inline-flex; align-items:center; gap:.35rem; margin:.2rem .7rem .2rem 0; color:var(--ink); }}
+    .filters input {{ width:auto; }}
+    .filters button {{ margin:0; }}
+    .filters a {{ color:#9ec5ff; }}
   </style>
 </head>
 <body><main>{inner}</main></body>
@@ -288,12 +296,14 @@ def _esc(value: Any) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
 
-def _count_table(title: str, counts: dict[str, Any] | None, limit: int = 8) -> str:
-    rows = sorted((counts or {}).items(), key=lambda item: (-int(item[1] or 0), str(item[0])))[:limit]
+def _count_table(title: str, counts: dict[str, Any] | None, limit: int | None = None) -> str:
+    rows = sorted((counts or {}).items(), key=lambda item: (-int(item[1] or 0), str(item[0])))
+    if limit is not None:
+        rows = rows[:limit]
     if not rows:
         return f"<h2>{_esc(title)}</h2><p>No events yet.</p>"
     body = "".join(f"<tr><td>{_esc(key)}</td><td>{int(value or 0)}</td></tr>" for key, value in rows)
-    return f"<h2>{_esc(title)}</h2><table><tbody>{body}</tbody></table>"
+    return f"<h2>{_esc(title)}</h2><div class=\"scroll count-scroll\"><table><tbody>{body}</tbody></table></div>"
 
 
 def _bars(counts: dict[str, Any] | None) -> str:
@@ -378,11 +388,68 @@ def _page_number(raw: str | None, default: int = 1) -> int:
     return max(1, value)
 
 
-def _page_href(page: int) -> str:
-    return "/internal/usage" if page <= 1 else f"/internal/usage?page={page}"
+def _status_key(event: dict[str, Any]) -> str:
+    status = event.get("status")
+    if isinstance(status, int):
+        return str(status)
+    if status in (None, ""):
+        return "none"
+    text = str(status).strip()
+    return text if text else "none"
 
 
-def _pager_html(page: int, pages: int, start: int, end: int, total: int) -> str:
+def _selected_statuses(raw_values: list[str] | None) -> list[str]:
+    selected: list[str] = []
+    for raw in raw_values or []:
+        value = (raw or "").strip().lower()
+        if value == "none" or value.isdigit():
+            if value not in selected:
+                selected.append(value)
+    return selected
+
+
+def _available_statuses(events: list[tuple[str, dict[str, Any]]]) -> list[str]:
+    found = {_status_key(event) for _, event in events}
+    numbered = sorted((value for value in found if value.isdigit()), key=int)
+    if "none" in found:
+        numbered.append("none")
+    return numbered
+
+
+def _usage_href(page: int = 1, statuses: list[str] | None = None) -> str:
+    params: list[tuple[str, str]] = []
+    if page > 1:
+        params.append(("page", str(page)))
+    for status in statuses or []:
+        params.append(("status", status))
+    if not params:
+        return "/internal/usage"
+    return "/internal/usage?" + urlencode(params)
+
+
+def _status_filter_html(available: list[str], selected: list[str]) -> str:
+    if not available:
+        return ""
+    boxes = []
+    chosen = set(selected)
+    for status in available:
+        label = "No status" if status == "none" else status
+        checked = " checked" if status in chosen else ""
+        boxes.append(
+            f'<label><input type="checkbox" name="status" value="{_esc(status)}"{checked}> {_esc(label)}</label>'
+        )
+    clear = '<a href="/internal/usage">Clear</a>' if selected else ""
+    return (
+        '<form class="filters" method="get" action="/internal/usage">'
+        "<fieldset><legend>Status</legend>"
+        + "".join(boxes)
+        + '<button type="submit">Apply</button> '
+        + clear
+        + "</fieldset></form>"
+    )
+
+
+def _pager_html(page: int, pages: int, start: int, end: int, total: int, statuses: list[str] | None = None) -> str:
     if total <= 0:
         return ""
     window = 2
@@ -390,30 +457,35 @@ def _pager_html(page: int, pages: int, start: int, end: int, total: int) -> str:
     last = min(pages, page + window)
     bits = [f'<span class="muted">Showing {start + 1}–{end} of {total}</span>']
     if page > 1:
-        bits.append(f'<a href="{_page_href(page - 1)}">Previous</a>')
+        bits.append(f'<a href="{_esc(_usage_href(page - 1, statuses))}">Previous</a>')
     else:
         bits.append('<span class="muted">Previous</span>')
     if first > 1:
-        bits.append(f'<a href="{_page_href(1)}">1</a>')
+        bits.append(f'<a href="{_esc(_usage_href(1, statuses))}">1</a>')
         if first > 2:
             bits.append('<span class="muted">…</span>')
     for num in range(first, last + 1):
         if num == page:
             bits.append(f'<span class="current">{num}</span>')
         else:
-            bits.append(f'<a href="{_page_href(num)}">{num}</a>')
+            bits.append(f'<a href="{_esc(_usage_href(num, statuses))}">{num}</a>')
     if last < pages:
         if last < pages - 1:
             bits.append('<span class="muted">…</span>')
-        bits.append(f'<a href="{_page_href(pages)}">{pages}</a>')
+        bits.append(f'<a href="{_esc(_usage_href(pages, statuses))}">{pages}</a>')
     if page < pages:
-        bits.append(f'<a href="{_page_href(page + 1)}">Next</a>')
+        bits.append(f'<a href="{_esc(_usage_href(page + 1, statuses))}">Next</a>')
     else:
         bits.append('<span class="muted">Next</span>')
     return '<nav class="pager" aria-label="Usage events">' + "".join(bits) + "</nav>"
 
 
-def _dashboard_html(panels: list[dict[str, Any]], page: int = 1, per_page: int = PAGE_SIZE) -> str:
+def _dashboard_html(
+    panels: list[dict[str, Any]],
+    page: int = 1,
+    per_page: int = PAGE_SIZE,
+    statuses: list[str] | None = None,
+) -> str:
     cards = []
     latest: list[tuple[str, dict[str, Any]]] = []
     merged_days: dict[str, int] = defaultdict(int)
@@ -431,20 +503,36 @@ def _dashboard_html(panels: list[dict[str, Any]], page: int = 1, per_page: int =
                 f'<div class="stat">{int(summary.get("total_events") or 0)}</div>'
                 f'<p>{int(summary.get("tool_runs_ok") or 0)} ok · {int(summary.get("tool_runs_error") or 0)} errors</p>'
                 f'{_count_table("Tools", summary.get("by_tool"))}'
-                f'{_count_table("Countries", summary.get("by_country"), 5)}'
+                f'{_count_table("Countries", summary.get("by_country"))}'
             )
         else:
             body = f'<p class="err">{_esc(summary.get("error") or "Unavailable")}</p>'
         cards.append(f'<section class="card"><h2>{_esc(panel["label"])}</h2>{body}</section>')
 
     latest.sort(key=lambda item: str(item[1].get("ts") or ""), reverse=True)
+    available_statuses = _available_statuses(latest)
+    selected_statuses = [status for status in (statuses or []) if status in available_statuses]
+    if selected_statuses:
+        chosen = set(selected_statuses)
+        latest = [item for item in latest if _status_key(item[1]) in chosen]
     total = len(latest)
     pages = max(1, (total + per_page - 1) // per_page) if total else 1
     page = min(max(1, page), pages)
     start = (page - 1) * per_page
     end = min(start + per_page, total)
     table_rows = _event_rows_multi(latest[start:end])
-    pager = _pager_html(page, pages, start, end, total)
+    pager = _pager_html(page, pages, start, end, total, selected_statuses)
+    status_filter = _status_filter_html(available_statuses, selected_statuses)
+    empty_row = (
+        '<tr><td colspan="8">No events match the selected status.</td></tr>'
+        if selected_statuses
+        else '<tr><td colspan="8">No events yet.</td></tr>'
+    )
+    filter_note = (
+        f" Matching status {', '.join(selected_statuses)}."
+        if selected_statuses
+        else ""
+    )
     inner = f"""
     <header>
       <div>
@@ -462,10 +550,11 @@ def _dashboard_html(panels: list[dict[str, Any]], page: int = 1, per_page: int =
     </section>
     <section class="panel section scroll">
       <h2>Latest</h2>
-      <p class="table-meta">{total} events across PDF tools, image editor, and LiveTranslate.</p>
+      <p class="table-meta">{total} events across PDF tools, image editor, and LiveTranslate.{filter_note}</p>
+      {status_filter}
       <table>
         <thead><tr><th>Time (UTC)</th><th>App</th><th>Tool</th><th>Event</th><th>Country</th><th>Status</th><th>ms</th><th></th></tr></thead>
-        <tbody>{table_rows or '<tr><td colspan="8">No events yet.</td></tr>'}</tbody>
+        <tbody>{table_rows or empty_row}</tbody>
       </table>
       {pager}
     </section>
@@ -535,7 +624,8 @@ def register_usage_dashboard(app) -> None:
         if not _authed(request):
             return _page(_login_html())
         page = _page_number(request.query_params.get("page"))
-        return _page(_dashboard_html(_load(), page=page))
+        statuses = _selected_statuses(request.query_params.getlist("status"))
+        return _page(_dashboard_html(_load(), page=page, statuses=statuses))
 
     @app.post("/internal/usage/login")
     def usage_login(request: Request, token: str = Form("")):
